@@ -3,7 +3,7 @@ name: FckCensor
 options:
   bundleIdPrefix: com.dsh
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 
 settings:
@@ -16,7 +16,7 @@ targets:
   FckCensor:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "17.0"
     sources:
       - path: FckCensor
         excludes:

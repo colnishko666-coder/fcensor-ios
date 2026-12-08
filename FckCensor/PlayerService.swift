@@ -149,14 +149,9 @@ final class PlayerService: NSObject, ObservableObject {
         player.replaceCurrentItem(with: item)
         isLoading = false
 
-        // Ждём готовности и проверяем, что файл действительно читается.
-        var ready = false
-        for _ in 0 ..< 40 {
-            if item.status == .readyToPlay { ready = true; break }
-            if item.status == .failed { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-        }
-        guard ready else {
+        do {
+            try await item.load(.duration)
+        } catch {
             errorText = item.error?.localizedDescription ?? "Формат файла не поддерживается"
             isPlaying = false
             return
