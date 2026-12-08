@@ -69,8 +69,8 @@ final class AccountService: ObservableObject {
             profile = p
             async let liked = loadLikes(uid: p.uid)
             async let lists = loadPlaylists(uid: p.uid)
-            likes = await (try? liked) ?? []
-            playlists = await (try? lists) ?? []
+            likes = (try? await liked) ?? []
+            playlists = (try? await lists) ?? []
             state = .loaded
         } catch {
             state = .failed(Self.message(error))
