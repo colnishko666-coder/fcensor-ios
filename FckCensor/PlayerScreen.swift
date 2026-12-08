@@ -128,7 +128,7 @@ struct PlayerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .blur(radius: 70)
         .opacity(0.35)
-        .overlay { Theme.page.opacity(0.55) }
+        .overlay { Color.black.opacity(0.35) }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.6), value: song.id)
     }
