@@ -48,6 +48,16 @@ jobs:
             SWIFT_VERSION=5.0 \
             archive 2>&1 | tee build/archive.log
 
+      - name: Ad-hoc подпись
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/FckCensor.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
+          test -n "$APP_PATH" || { echo "::error::Нет .app в архиве"; exit 1; }
+          # Установщики (Scarlet, AltStore, SideStore) ждут уже подписанный бинарник,
+          # пусть и ad-hoc: иначе часть из них отказывается импортировать .ipa.
+          /usr/bin/codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+          /usr/bin/codesign -dv --verbose=2 "$APP_PATH" 2>&1 | head -20
+
       - name: Собрать .ipa
         run: |
           set -euo pipefail
