@@ -1,141 +1,221 @@
 import SwiftUI
 
-/// «Моё»: недавно игравшее и избранное.
+/// «Моё»: профиль Яндекса, «Мне нравится» и плейлисты.
 struct LibraryScreen: View {
     @EnvironmentObject private var player: PlayerService
-    @State private var recent: [Song] = []
-    @State private var favorites: [Song] = []
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Недавно игравшее") {
-                    if recent.isEmpty {
-                        Text("Пока пусто").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(recent) { song in
-                            SongRow(song: song) { player.play(song, queue: recent) }
-                        }
-                    }
-                }
-                Section("Избранное") {
-                    if favorites.isEmpty {
-                        Text("Добавляй треки в поиске").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(favorites) { song in
-                            SongRow(song: song) { player.play(song, queue: favorites) }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Моё")
-        }
-    }
-}
-
-/// Настройки: состояние базы, источник, о программе.
-struct SettingsScreen: View {
+    @EnvironmentObject private var account: AccountService
     @EnvironmentObject private var database: ReplacementDatabase
 
-    @State private var cacheSize: String = "—"
-    @State private var clearing = false
-    @State private var refreshing = false
+    @State private var showLogin = false
+    @State private var attached = false
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    LabeledContent("База замен") {
-                        switch database.state {
-                        case .idle: Text("не загружена").foregroundStyle(.secondary)
-                        case .loading: ProgressView()
-                        case .loaded: Text("готова").foregroundStyle(.green)
-                        case .failed(let text): Text(text).foregroundStyle(.red)
+            Group {
+                if account.isLoggedIn { accountContent } else { signedOut }
+            }
+            .navigationTitle("Моё")
+            .toolbar {
+                if account.isLoggedIn {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button {
+                                Task { await account.refreshAll() }
+                            } label: {
+                                Label("Обновить", systemImage: "arrow.clockwise")
+                            }
+                            Button(role: .destructive) {
+                                account.signOut()
+                            } label: {
+                                Label("Выйти", systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
                         }
                     }
-                    LabeledContent("Треков", value: "\(database.replacedCount)")
-                    LabeledContent("Альбомов", value: "\(database.restoredAlbumCount)")
-                    if let updated = database.updatedAt {
-                        LabeledContent("Обновлено", value: updated.formatted(date: .abbreviated, time: .shortened))
-                    }
-                    Button {
-                        Task {
-                            refreshing = true
-                            await database.refresh()
-                            refreshing = false
-                        }
-                    } label: {
-                        HStack {
-                            Label("Обновить сейчас", systemImage: "arrow.clockwise")
-                            Spacer()
-                            if refreshing { ProgressView() }
-                        }
-                    }
-                    .disabled(refreshing)
-                } header: {
-                    Text("База")
-                } footer: {
-                    if let error = database.errorText {
-                        Text(error).foregroundStyle(.orange)
-                    }
-                }
-
-                Section {
-                    LabeledContent("Кэш обложек", value: cacheSize)
-                    Button(role: .destructive) {
-                        clearing = true
-                        Task {
-                            CacheCleaner.clear()
-                            cacheSize = CacheCleaner.sizeText()
-                            clearing = false
-                        }
-                    } label: {
-                        HStack {
-                            Text("Очистить кэш")
-                            Spacer()
-                            if clearing { ProgressView() }
-                        }
-                    }
-                } header: {
-                    Text("Кэш")
-                }
-
-                Section {
-                    Text("Приложение играет оригинальные версии треков из открытой базы FkCensorData — той же, что использует десктопная F_ckCensor. Подписка Яндекс Плюс не требуется, но и сам сервис приложение не заменяет: играют только треки, у которых в базе есть файл без цензуры. Звук скачивается и проигрывается локально.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } header: {
-                    Text("Как это работает")
-                }
-
-                Section {
-                    LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
-                    Link("База FkCensorData", destination: URL(string: "https://github.com/fcensor-data/FkCensorData")!)
-                    Link("Оригинальная F_ckCensor", destination: URL(string: "https://github.com/S4YN3X/F_ckCensor")!)
-                } header: {
-                    Text("О программе")
                 }
             }
-            .navigationTitle("Настройки")
-            .task {
-                cacheSize = CacheCleaner.sizeText()
+            .sheet(isPresented: $showLogin) {
+                LoginView(
+                    onToken: { token in
+                        Task { await account.signIn(token: token) }
+                    },
+                    onCancel: { showLogin = false }
+                )
+            }
+            .refreshable { await account.refreshAll() }
+        }
+        .task {
+            if !attached {
+                attached = true
+                account.attach(database: database)
+                if account.isLoggedIn, account.profile == nil {
+                    await account.refreshAll()
+                }
             }
         }
     }
-}
 
-enum CacheCleaner {
-    static var coversDirectory: URL { ImageCache.directory }
+    // MARK: - Без входа
 
-    static func sizeText() -> String {
-        let bytes = (try? FileManager.default.contentsOfDirectory(at: coversDirectory, includingPropertiesForKeys: [.fileSizeKey]))?
-            .compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
-            .reduce(0, +) ?? 0
-        if bytes == 0 { return "пусто" }
-        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    private var signedOut: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 54))
+                .foregroundStyle(.secondary)
+            Text("Войди в Яндекс").font(.title3.bold())
+            Text("Появятся профиль, «Мне нравится» и плейлисты. Треки с версией без цензуры будут играть сразу.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 30)
+            Button {
+                showLogin = true
+            } label: {
+                Label("Войти", systemImage: "person.badge.key")
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(.borderedProminent)
+            .padding(.top, 6)
+
+            if case .failed(let text) = account.state {
+                Text(text).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    static func clear() {
-        try? FileManager.default.removeItem(at: coversDirectory)
+    // MARK: - Со входом
+
+    private var accountContent: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    avatar
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(account.profile?.name ?? "Профиль").font(.headline)
+                        if let login = account.profile?.login {
+                            Text("@\(login)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if account.profile?.hasPlus == true {
+                            Text("Плюс")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.yellow.opacity(0.25), in: Capsule())
+                        }
+                    }
+                    Spacer()
+                    if account.state == .loading { ProgressView() }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if let error = account.errorText {
+                Section {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                }
+            }
+
+            Section("Мне нравится") {
+                if account.likes.isEmpty {
+                    Text(account.state == .loading ? "Загружаю…" : "Пока пусто")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(account.likes.prefix(25)) { song in
+                        SongRow(song: song) { player.play(song, queue: account.likes) }
+                    }
+                    if account.likes.count > 25 {
+                        NavigationLink("Все \(account.likes.count) треков") {
+                            TrackListScreen(title: "Мне нравится", songs: account.likes)
+                        }
+                    }
+                }
+            }
+
+            Section("Плейлисты") {
+                if account.playlists.isEmpty {
+                    Text(account.state == .loading ? "Загружаю…" : "Плейлистов нет")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(account.playlists) { playlist in
+                        NavigationLink {
+                            PlaylistScreen(playlist: playlist)
+                        } label: {
+                            HStack(spacing: 12) {
+                                CoverView(url: coverLink(playlist.cover, size: 200), size: 46)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.title).lineLimit(1)
+                                    Text("\(playlist.trackCount) треков")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var avatar: some View {
+        ZStack {
+            Circle().fill(Color.secondary.opacity(0.2))
+            if let raw = account.profile?.avatar, let url = coverLink(raw, size: 200) {
+                AsyncImage(url: url) { image in
+                    image.resizable().aspectRatio(contentMode: .fill)
+                } placeholder: {
+                    Image(systemName: "person.fill").foregroundStyle(.secondary)
+                }
+            } else {
+                Image(systemName: "person.fill").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 54, height: 54)
+        .clipShape(Circle())
+    }
+}
+
+/// Список треков.
+struct TrackListScreen: View {
+    let title: String
+    let songs: [Song]
+    @EnvironmentObject private var player: PlayerService
+
+    var body: some View {
+        List(songs) { song in
+            SongRow(song: song) { player.play(song, queue: songs) }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Треки плейлиста.
+struct PlaylistScreen: View {
+    let playlist: AccountService.Playlist
+    @EnvironmentObject private var account: AccountService
+    @EnvironmentObject private var player: PlayerService
+    @State private var songs: [Song] = []
+    @State private var loading = true
+
+    var body: some View {
+        Group {
+            if loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if songs.isEmpty {
+                PlaceholderView(icon: "music.note.list", title: "Пусто",
+                                subtitle: "Треков нет или плейлист недоступен.")
+            } else {
+                List(songs) { song in
+                    SongRow(song: song) { player.play(song, queue: songs) }
+                }
+            }
+        }
+        .navigationTitle(playlist.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            songs = await account.tracks(in: playlist)
+            loading = false
+        }
     }
 }

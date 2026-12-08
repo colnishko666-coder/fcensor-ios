@@ -227,15 +227,17 @@ enum DatabaseParser {
                 }
                 if let trackIDs = storage["trackIds"] as? [Any], let template {
                     for item in trackIDs {
-                        let id = stringID(item) ?? stringID((item as? [String: Any])?["id"])
-                        guard let id, replacements[id] == nil else { continue }
-                        guard var raw = template.replacingOccurrences(of: "%%", with: id) as String? else { continue }
+                        let entry = item as? [String: Any]
+                        let id = stringID(entry?["id"]) ?? stringID(item)
+                        guard let id, !id.isEmpty, replacements[id] == nil else { continue }
+                        var raw = template.replacingOccurrences(of: "%%", with: id)
                         if !raw.contains("://") { raw = "https://" + raw }
-                        if let v = (item as? [String: Any])?["v"] as? String, let url = URL(string: raw + (raw.contains("?") ? "&" : "?") + "v=" + v) {
-                            replacements[id] = ReplacementEntry(url: url, durationMs: 0)
-                        } else if let url = URL(string: raw) {
-                            replacements[id] = ReplacementEntry(url: url, durationMs: 0)
+                        if let v = entry?["v"] as? String {
+                            raw += (raw.contains("?") ? "&" : "?") + "v=" + v
                         }
+                        guard let url = URL(string: raw) else { continue }
+                        let duration = entry?["durationMs"] as? Int ?? 0
+                        replacements[id] = ReplacementEntry(url: url, durationMs: duration)
                     }
                 }
             }

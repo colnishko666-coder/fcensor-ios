@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 
-/// Плеер: играет файл из базы замен (файл скачивается целиком и играет локально,
-/// как это делает веб-версия с blob-ссылкой).
+/// Плеер. Файл без цензуры скачивается целиком и играет локально:
+/// так работает и перемотка, и фоновое воспроизведение.
 @MainActor
 final class PlayerService: NSObject, ObservableObject {
     @Published private(set) var current: Song?
@@ -11,26 +11,27 @@ final class PlayerService: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var progress: Double = 0
     @Published private(set) var errorText: String?
+    @Published private(set) var elapsed: Double = 0
+    @Published private(set) var duration: Double = 0
 
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
-    private var failedObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
-    private var didSetUp = false
+    private var configured = false
 
-    /// Очередь: треки, которые пойдут следующими.
     var queue: [Song] = []
     private var queueIndex = 0
 
     override init() {
         super.init()
-        observe()
+        configure()
     }
 
-    private func observe() {
-        guard !didSetUp else { return }
-        didSetUp = true
+    private func configure() {
+        guard !configured else { return }
+        configured = true
 
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
@@ -38,43 +39,42 @@ final class PlayerService: NSObject, ObservableObject {
         ) { [weak self] time in
             guard let self, let item = self.player.currentItem else { return }
             let total = item.duration.seconds
-            guard total.isFinite, total > 0 else { return }
-            self.progress = min(1, time.seconds / total)
+            self.elapsed = time.seconds
+            if total.isFinite, total > 0 {
+                self.duration = total
+                self.progress = min(1, time.seconds / total)
+            }
         }
 
         endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: nil,
-            queue: .main
+            forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.playNext() }
         }
 
-        failedObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: nil,
-            queue: .main
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main
         ) { [weak self] note in
-            let error = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            let text = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
-                self?.errorText = error.map { "Не удалось воспроизвести: \($0)" } ?? "Не удалось воспроизвести трек"
+                self?.errorText = text.map { "Не удалось воспроизвести: \($0)" } ?? "Не удалось воспроизвести"
                 self?.isPlaying = false
             }
         }
 
-        configureSession()
-        configureRemoteCommands()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+        configureRemote()
     }
 
-    /// Кнопки на экране блокировки, в Пункте управления и на наушниках.
-    private func configureRemoteCommands() {
+    private func configureRemote() {
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.togglePlayPauseCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
-
+        for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand,
+                        center.nextTrackCommand, center.previousTrackCommand] {
+            command.removeTarget(nil)
+            command.isEnabled = true
+        }
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.resume() }
             return .success
@@ -97,31 +97,14 @@ final class PlayerService: NSObject, ObservableObject {
         }
     }
 
-    private func resume() {
-        guard current != nil else { return }
-        player.play()
-        isPlaying = true
-        updatePlaybackState()
-    }
+    // MARK: - Воспроизведение
 
-    private func configureSession() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-        } catch {
-            errorText = "Не удалось настроить аудио: \(error.localizedDescription)"
-        }
-    }
-
-    // MARK: - Управление
-
-    /// Ставит трек на воспроизведение и подгружает звук из базы замен.
     func play(_ song: Song, queue: [Song] = []) {
         guard let url = song.replacementURL else {
             errorText = "У этого трека нет версии без цензуры в базе"
             return
         }
+
         loadTask?.cancel()
         self.queue = queue
         if let index = queue.firstIndex(where: { $0.id == song.id }) { queueIndex = index }
@@ -130,15 +113,29 @@ final class PlayerService: NSObject, ObservableObject {
         errorText = nil
         isLoading = true
         progress = 0
+        elapsed = 0
+        duration = song.duration
 
         loadTask = Task { [weak self] in
             do {
-                let (fileURL, _) = try await URLSession.shared.download(from: url)
+                // Скачиваем файл, чтобы играть без буферизации и с перемоткой.
+                let (tempURL, response) = try await URLSession.shared.download(from: url)
                 guard !Task.isCancelled else { return }
-                let local = Self.stagingURL
-                try? FileManager.default.removeItem(at: local)
-                try FileManager.default.moveItem(at: fileURL, to: local)
-                await self?.start(local: local, song: song)
+
+                let size = (response as? HTTPURLResponse)?.expectedContentLength ?? 0
+                let target = Self.stagingURL(Self.extensionFor(file: tempURL))
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.moveItem(at: tempURL, to: target)
+
+                let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+                let bytes = (attributes?[.size] as? Int) ?? Int(size)
+                guard bytes > 1024 else {
+                    self?.isLoading = false
+                    self?.errorText = "Файл не скачался (пустой ответ)"
+                    return
+                }
+
+                await self?.start(file: target, song: song)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.isLoading = false
@@ -147,10 +144,22 @@ final class PlayerService: NSObject, ObservableObject {
         }
     }
 
-    private func start(local: URL, song: Song) async {
-        let item = AVPlayerItem(url: local)
+    private func start(file: URL, song: Song) async {
+        let item = AVPlayerItem(url: file)
         player.replaceCurrentItem(with: item)
         isLoading = false
+
+        do {
+            try await item.load(.duration)
+        } catch {
+            errorText = "Формат файла не поддерживается"
+            isPlaying = false
+            return
+        }
+
+        let total = item.duration.seconds
+        if total.isFinite, total > 0 { duration = total }
+
         player.play()
         isPlaying = true
         updateNowPlaying(song)
@@ -158,13 +167,13 @@ final class PlayerService: NSObject, ObservableObject {
 
     func toggle() {
         guard current != nil else { return }
-        if isPlaying {
-            player.pause()
-            isPlaying = false
-        } else {
-            player.play()
-            isPlaying = true
-        }
+        if isPlaying { pause() } else { resume() }
+    }
+
+    func resume() {
+        guard current != nil else { return }
+        player.play()
+        isPlaying = true
         updatePlaybackState()
     }
 
@@ -176,15 +185,14 @@ final class PlayerService: NSObject, ObservableObject {
 
     func playNext() {
         guard !queue.isEmpty else {
-            player.pause()
-            isPlaying = false
+            pause()
             return
         }
         guard queueIndex + 1 < queue.count else {
             player.seek(to: .zero)
-            player.pause()
-            isPlaying = false
+            pause()
             progress = 0
+            elapsed = 0
             return
         }
         queueIndex += 1
@@ -196,6 +204,7 @@ final class PlayerService: NSObject, ObservableObject {
         guard queueIndex > 0 else {
             player.seek(to: .zero)
             progress = 0
+            elapsed = 0
             return
         }
         queueIndex -= 1
@@ -203,11 +212,10 @@ final class PlayerService: NSObject, ObservableObject {
     }
 
     func seek(to fraction: Double) {
-        guard let item = player.currentItem else { return }
-        let total = item.duration.seconds
-        guard total.isFinite, total > 0 else { return }
-        player.seek(to: CMTime(seconds: total * fraction, preferredTimescale: 600))
+        guard duration > 0 else { return }
+        player.seek(to: CMTime(seconds: duration * fraction, preferredTimescale: 600))
         progress = fraction
+        elapsed = duration * fraction
     }
 
     var hasNext: Bool { !queue.isEmpty && queueIndex + 1 < queue.count }
@@ -221,21 +229,36 @@ final class PlayerService: NSObject, ObservableObject {
             MPMediaItemPropertyArtist: song.artistLine,
             MPNowPlayingInfoPropertyPlaybackRate: 1.0,
         ]
-        if song.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = song.duration }
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPRemoteCommandCenter.shared().playCommand.isEnabled = true
-        MPRemoteCommandCenter.shared().pauseCommand.isEnabled = true
-        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = hasNext
-        MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled = hasPrevious
     }
 
     private func updatePlaybackState() {
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private static var stagingURL: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("fck-current-audio")
+    // MARK: - Файл
+
+    /// Расширение по сигнатуре: AVPlayer определяет формат по нему.
+    static func extensionFor(file: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: file),
+              let head = try? handle.read(upToCount: 12), head.count >= 4 else { return "mp3" }
+        try? handle.close()
+        let b = [UInt8](head)
+        if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return "mp3" }          // ID3
+        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 { return "mp3" }                // MPEG
+        if b[0] == 0x66, b[1] == 0x4C, b[2] == 0x61, b[3] == 0x43 { return "flac" }
+        if b[0] == 0x4F, b[1] == 0x67, b[2] == 0x67, b[3] == 0x53 { return "ogg" }
+        if b.count >= 8, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return "m4a" }
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return "wav" }
+        return "mp3"
+    }
+
+    static func stagingURL(_ ext: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("fck-audio.\(ext)")
     }
 }
