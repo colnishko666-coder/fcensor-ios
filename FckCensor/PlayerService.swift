@@ -135,7 +135,7 @@ final class PlayerService: NSObject, ObservableObject {
                     return
                 }
 
-                await self?.start(file: target, song: song)
+                self?.start(file: target, song: song)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.isLoading = false
@@ -144,21 +144,12 @@ final class PlayerService: NSObject, ObservableObject {
         }
     }
 
-    private func start(file: URL, song: Song) async {
+    private func start(file: URL, song: Song) {
         let item = AVPlayerItem(url: file)
         player.replaceCurrentItem(with: item)
         isLoading = false
 
-        do {
-            try await item.load(.duration)
-        } catch {
-            errorText = item.error?.localizedDescription ?? "Формат файла не поддерживается"
-            isPlaying = false
-            return
-        }
-
-        let total = item.duration.seconds
-        if total.isFinite, total > 0 { duration = total }
+        // Длительность подхватит наблюдатель времени, как только файл прогрузится.
 
         player.play()
         isPlaying = true
