@@ -1,0 +1,75 @@
+name: Build IPA
+
+# Собирает неподписанный .ipa. Подпись делает установщик: Scarlet, AltStore, SideStore.
+# Запуск: Actions -> Build IPA -> Run workflow. Готовый .ipa лежит в артефакте.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  ipa:
+    name: Build unsigned .ipa
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Установить XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Сгенерировать Xcode-проект
+        run: xcodegen generate --spec project.yml
+
+      - name: Собрать без подписи
+        run: |
+          set -o pipefail
+          rm -rf build
+          mkdir -p build
+          xcodebuild -project FckCensor.xcodeproj \
+            -scheme FckCensor \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/FckCensor.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            SWIFT_VERSION=5.0 \
+            archive 2>&1 | tee build/archive.log
+
+      - name: Собрать .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/FckCensor.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
+          test -n "$APP_PATH" || { echo "::error::Нет .app в архиве"; exit 1; }
+          echo "Приложение: $APP_PATH"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          /usr/bin/zip -qry FckCensor-unsigned.ipa Payload
+          shasum -a 256 FckCensor-unsigned.ipa | tee FckCensor-unsigned.ipa.sha256
+          ls -la
+
+      - name: Выложить .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: FckCensor-unsigned
+          path: |
+            build/ipa/FckCensor-unsigned.ipa
+            build/ipa/FckCensor-unsigned.ipa.sha256
+          retention-days: 30
+
+      - name: Лог сборки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: build/archive.log
+          if-no-files-found: ignore
