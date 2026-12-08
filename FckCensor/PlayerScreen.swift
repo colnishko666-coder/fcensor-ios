@@ -128,7 +128,7 @@ struct PlayerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .blur(radius: 70)
         .opacity(0.35)
-        .overlay(Theme.page.opacity(0.55))
+        .overlay { Theme.page.opacity(0.55) }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.6), value: song.id)
     }
@@ -277,7 +277,7 @@ struct PlayerScreen: View {
     private var controls: some View {
         HStack(spacing: 0) {
             Button {
-                player.isShuffled.toggle()
+                player.toggleShuffle()
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 17, weight: .semibold))
