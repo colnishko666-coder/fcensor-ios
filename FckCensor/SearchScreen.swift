@@ -34,7 +34,7 @@ struct SearchScreen: View {
             .navigationTitle("Поиск")
             .searchable(text: $query, prompt: "Трек, исполнитель, альбом")
             .onSubmit(of: .search) { run() }
-            .onChange(of: query) { _, value in
+            .onChange(of: query) { value in
                 if value.isEmpty { catalog.clear() }
             }
             .overlay(alignment: .bottom) {
