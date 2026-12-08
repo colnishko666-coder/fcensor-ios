@@ -1,0 +1,8 @@
+build/
+DerivedData/
+*.xcarchive
+.DS_Store
+
+
+
+
