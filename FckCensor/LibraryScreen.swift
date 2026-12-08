@@ -38,6 +38,7 @@ struct LibraryScreen: View {
             .sheet(isPresented: $showLogin) {
                 LoginView(
                     onToken: { token in
+                        showLogin = false
                         Task { await account.signIn(token: token) }
                     },
                     onCancel: { showLogin = false }

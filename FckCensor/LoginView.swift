@@ -1,97 +1,242 @@
 import SwiftUI
 import WebKit
 
-/// Вход в Яндекс через OAuth-страницу. Токен забираем из адреса,
-/// на который Яндекс перебрасывает после входа.
+/// Вход в Яндекс по device-коду.
+///
+/// Почему так: у OAuth-клиента Яндекс Музыки зарегистрирован свой Callback URL,
+/// и любой другой `redirect_uri` Яндекс отклоняет («redirect_uri не совпадает с
+/// Callback URL, указанным при регистрации приложения»). Device-код редирект не
+/// использует вовсе: приложение получает короткий код, открывает страницу
+/// Яндекса с уже подставленным кодом, а токен забирает опросом сервера.
 struct LoginView: View {
     var onToken: (String) -> Void
     var onCancel: () -> Void
 
+    @StateObject private var auth = DeviceAuth()
+
     var body: some View {
         NavigationStack {
-            AuthWebView(onToken: onToken, onCancel: onCancel)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Вход в Яндекс")
-                .navigationBarTitleDisplayMode(.inline)
+            Group {
+                switch auth.state {
+                case .starting:
+                    ProgressView("Получаю код…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                case .failed(let message):
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 40))
+                            .foregroundStyle(.orange)
+                        Text(message)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("Попробовать снова") {
+                            Task { await auth.start() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                case .waiting(let code, let url):
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Text(code)
+                                .font(.system(size: 26, weight: .bold, design: .monospaced))
+                                .textSelection(.enabled)
+                            Button {
+                                UIPasteboard.general.string = code
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            if auth.isChecking {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 8)
+
+                        Text("Войди в Яндексе и подтверди вход — код уже подставлен.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.bottom, 8)
+
+                        DeviceWebView(url: url)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 8)
+                    }
+                }
+            }
+            .navigationTitle("Вход в Яндекс")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Отмена") { onCancel() }
+                }
+            }
+            .task { await auth.start() }
+            .onChange(of: auth.token) { _, token in
+                if let token { onToken(token) }
+            }
         }
     }
 }
 
-struct AuthWebView: UIViewRepresentable {
-    var onToken: (String) -> Void
-    var onCancel: () -> Void
-
-    /// Тот же OAuth-клиент, что у клиента Яндекс Музыки.
-    static let clientID = "23cabbbdc6cd418abb4b39c32c41195d"
-    static let redirectURI = "yandexmusic://auth"
-
-    static var authorizeURL: URL {
-        var comps = URLComponents(string: "https://oauth.yandex.ru/authorize")!
-        comps.queryItems = [
-            .init(name: "response_type", value: "token"),
-            .init(name: "client_id", value: clientID),
-            .init(name: "redirect_uri", value: redirectURI),
-        ]
-        return comps.url!
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+/// Показывает страницу входа; ничего не перехватывает.
+struct DeviceWebView: UIViewRepresentable {
+    let url: URL
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
         web.allowsBackForwardNavigationGestures = true
-        context.coordinator.web = web
-        web.load(URLRequest(url: Self.authorizeURL))
+        web.load(URLRequest(url: url))
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
+}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let parent: AuthWebView
-        weak var web: WKWebView?
-        private var finished = false
+/// Device-flow авторизация Яндекса.
+@MainActor
+final class DeviceAuth: ObservableObject {
+    enum State {
+        case starting
+        case waiting(code: String, url: URL)
+        case failed(String)
+    }
 
-        init(_ parent: AuthWebView) { self.parent = parent }
+    @Published private(set) var state: State = .starting
+    @Published private(set) var token: String?
+    @Published private(set) var isChecking = false
 
-        func webView(_ webView: WKWebView,
-                     decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard !finished, let url = navigationAction.request.url else {
-                decisionHandler(.allow)
-                return
+    private let clientID = "23cabbbdc6cd418abb4b39c32c41195d"
+    private let clientSecret = "53bc75238f0c4d08a118e51fe9203300"
+    private var polling: Task<Void, Never>?
+
+    func start() async {
+        polling?.cancel()
+        state = .starting
+        token = nil
+
+        do {
+            let device = try await requestCode()
+            let url = URL(string: "https://ya.ru/device?user_code=\(device.userCode)")!
+            state = .waiting(code: device.userCode, url: url)
+            polling = Task { [weak self] in
+                await self?.poll(deviceCode: device.deviceCode, interval: device.interval)
             }
-
-            let text = url.absoluteString
-            if text.contains("access_token=") || url.scheme == "yandexmusic" {
-                if let token = Self.token(from: text) {
-                    finished = true
-                    decisionHandler(.cancel)
-                    parent.onToken(token)
-                    return
-                }
-            }
-            decisionHandler(.allow)
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // Если редирект перехватить не удалось, пробуем прочитать адрес ещё раз.
-            webView.evaluateJavaScript("location.href") { value, _ in
-                guard !self.finished, let href = value as? String, href.contains("access_token="),
-                      let token = Self.token(from: href) else { return }
-                self.finished = true
-                self.parent.onToken(token)
-            }
-        }
-
-        static func token(from text: String) -> String? {
-            guard let range = text.range(of: "access_token=") else { return nil }
-            let rest = text[range.upperBound...]
-            let token = String(rest.prefix { $0 != "&" && $0 != "#" })
-            return token.count > 20 ? token : nil
+        } catch {
+            state = .failed("Не удалось получить код. Проверь интернет и попробуй снова.")
         }
     }
+
+    private struct DeviceCode {
+        let deviceCode: String
+        let userCode: String
+        let interval: Int
+    }
+
+    private func requestCode() async throws -> DeviceCode {
+        var request = URLRequest(url: URL(string: "https://oauth.yandex.ru/device/code")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 25
+
+        let deviceID = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        request.httpBody = form([
+            "client_id": clientID,
+            "client_secret": clientSecret,
+            "device_id": deviceID,
+            "device_name": "iPhone",
+        ]).data(using: .utf8)
+
+        let (data, _) = try await URLSession.shared.data(for: request)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let deviceCode = json["device_code"] as? String,
+              let userCode = json["user_code"] as? String else {
+            throw AuthError.badResponse
+        }
+        return DeviceCode(deviceCode: deviceCode,
+                          userCode: userCode,
+                          interval: (json["interval"] as? Int) ?? 5)
+    }
+
+    private func poll(deviceCode: String, interval: Int) async {
+        let step = UInt64(max(interval, 3)) * 1_000_000_000
+        for _ in 0..<120 {
+            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: step)
+            if Task.isCancelled { return }
+
+            isChecking = true
+            let result = await requestToken(deviceCode: deviceCode)
+            isChecking = false
+
+            switch result {
+            case .success(let value):
+                token = value
+                return
+            case .pending:
+                continue
+            case .expired:
+                state = .failed("Код устарел. Нажми «Попробовать снова».")
+                return
+            case .denied:
+                state = .failed("Вход отменён на странице Яндекса.")
+                return
+            case .failure:
+                continue
+            }
+        }
+        state = .failed("Время ожидания истекло. Нажми «Попробовать снова».")
+    }
+
+    private enum TokenResult {
+        case success(String)
+        case pending
+        case expired
+        case denied
+        case failure
+    }
+
+    private func requestToken(deviceCode: String) async -> TokenResult {
+        var request = URLRequest(url: URL(string: "https://oauth.yandex.ru/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 25
+        request.httpBody = form([
+            "grant_type": "device_code",
+            "code": deviceCode,
+            "client_id": clientID,
+            "client_secret": clientSecret,
+        ]).data(using: .utf8)
+
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .failure
+        }
+        if let access = json["access_token"] as? String, !access.isEmpty {
+            return .success(access)
+        }
+        switch json["error"] as? String {
+        case "authorization_pending": return .pending
+        case "expired_token": return .expired
+        case "access_denied": return .denied
+        default: return .failure
+        }
+    }
+
+    private func form(_ items: [String: String]) -> String {
+        items.map { key, value in
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
+            return "\(key)=\(encoded)"
+        }.joined(separator: "&")
+    }
+}
+
+enum AuthError: Error {
+    case badResponse
 }
