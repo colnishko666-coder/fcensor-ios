@@ -13,6 +13,21 @@ final class PlayerService: NSObject, ObservableObject {
     @Published private(set) var errorText: String?
     @Published private(set) var elapsed: Double = 0
     @Published private(set) var duration: Double = 0
+    @Published var isShuffled = false
+    @Published var repeatMode: RepeatMode = .off
+
+    enum RepeatMode: Int {
+        case off = 0
+        case all = 1
+        case one = 2
+
+        var icon: String {
+            switch self {
+            case .off, .all: return "repeat"
+            case .one: return "repeat.1"
+            }
+        }
+    }
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -21,8 +36,9 @@ final class PlayerService: NSObject, ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var configured = false
 
-    var queue: [Song] = []
-    private var queueIndex = 0
+    @Published private(set) var queue: [Song] = []
+    @Published private(set) var queueIndex = 0
+    private var shuffleBag: [Int] = []
 
     override init() {
         super.init()
@@ -156,6 +172,21 @@ final class PlayerService: NSObject, ObservableObject {
         updateNowPlaying(song)
     }
 
+    /// Перемешивание: очередь перемешивается, текущий трек остаётся первым.
+    func toggleShuffle() {
+        isShuffled.toggle()
+        shuffleBag = []
+    }
+
+    /// Повтор: выкл → вся очередь → один трек.
+    func cycleRepeat() {
+        switch repeatMode {
+        case .off: repeatMode = .all
+        case .all: repeatMode = .one
+        case .one: repeatMode = .off
+        }
+    }
+
     func toggle() {
         guard current != nil else { return }
         if isPlaying { pause() } else { resume() }
@@ -179,11 +210,29 @@ final class PlayerService: NSObject, ObservableObject {
             pause()
             return
         }
+
+        if repeatMode == .one {
+            seek(to: 0)
+            resume()
+            return
+        }
+
+        if isShuffled, queue.count > 1 {
+            queueIndex = nextShuffledIndex()
+            play(queue[queueIndex], queue: queue)
+            return
+        }
+
         guard queueIndex + 1 < queue.count else {
-            player.seek(to: .zero)
-            pause()
-            progress = 0
-            elapsed = 0
+            if repeatMode == .all {
+                queueIndex = 0
+                play(queue[0], queue: queue)
+            } else {
+                player.seek(to: .zero)
+                pause()
+                progress = 0
+                elapsed = 0
+            }
             return
         }
         queueIndex += 1
@@ -192,6 +241,13 @@ final class PlayerService: NSObject, ObservableObject {
 
     func playPrevious() {
         guard !queue.isEmpty else { return }
+
+        if isShuffled, queue.count > 1 {
+            queueIndex = nextShuffledIndex()
+            play(queue[queueIndex], queue: queue)
+            return
+        }
+
         guard queueIndex > 0 else {
             player.seek(to: .zero)
             progress = 0
@@ -200,6 +256,31 @@ final class PlayerService: NSObject, ObservableObject {
         }
         queueIndex -= 1
         play(queue[queueIndex], queue: queue)
+    }
+
+    /// Следующий индекс при перемешивании: мешок без повторов, пока не кончится.
+    private func nextShuffledIndex() -> Int {
+        if shuffleBag.isEmpty {
+            shuffleBag = Array(0..<queue.count).filter { $0 != queueIndex }.shuffled()
+        }
+        guard let next = shuffleBag.popLast() else { return queueIndex }
+        return next
+    }
+
+    /// Что играет дальше — для блока «Далее» в плеере.
+    var upNext: [Song] {
+        guard !queue.isEmpty else { return [] }
+        if isShuffled {
+            return Array(queue.filter { $0.id != current?.id }.prefix(50))
+        }
+        guard queueIndex + 1 < queue.count else { return [] }
+        return Array(queue[(queueIndex + 1)...].prefix(50))
+    }
+
+    func jump(to song: Song) {
+        guard let index = queue.firstIndex(where: { $0.id == song.id }) else { return }
+        queueIndex = index
+        play(queue[index], queue: queue)
     }
 
     func seek(to fraction: Double) {

@@ -1,21 +1,20 @@
 import SwiftUI
 
-/// Заглушка пустого экрана. Своя, потому что ContentUnavailableView
-/// появляется только в iOS 17, а приложение поддерживает 16.
+/// Заглушка пустого экрана.
 struct PlaceholderView: View {
     let icon: String
     let title: String
     let subtitle: String
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 44))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.brand)
             Text(title)
                 .font(.headline)
             Text(subtitle)
-                .font(.subheadline)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)

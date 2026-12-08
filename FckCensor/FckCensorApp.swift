@@ -5,6 +5,7 @@ struct FckCensorApp: App {
     @StateObject private var database = ReplacementDatabase()
     @StateObject private var player = PlayerService()
     @StateObject private var account = AccountService()
+    @StateObject private var settings = AppSettings()
 
     var body: some Scene {
         WindowGroup {
@@ -12,30 +13,31 @@ struct FckCensorApp: App {
                 .environmentObject(database)
                 .environmentObject(player)
                 .environmentObject(account)
-                .preferredColorScheme(nil)
+                .environmentObject(settings)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
         }
     }
 }
 
-/// Корневой экран: вкладки «Поиск», «База», «Моё», «Настройки».
+/// Корневой экран: «Главная», «Поиск», «Моё», «Настройки».
 struct RootView: View {
     @EnvironmentObject private var database: ReplacementDatabase
     @EnvironmentObject private var account: AccountService
-    @EnvironmentObject private var player: PlayerService
 
     var body: some View {
         TabView {
+            HomeScreen()
+                .tabItem { Label("Главная", systemImage: "sparkles") }
+                .tag(0)
             SearchScreen()
                 .tabItem { Label("Поиск", systemImage: "magnifyingglass") }
-                .tag(0)
-            DatabaseScreen()
-                .tabItem { Label("База", systemImage: "externaldrive") }
                 .tag(1)
             LibraryScreen()
                 .tabItem { Label("Моё", systemImage: "person.crop.circle") }
                 .tag(2)
             SettingsScreen()
-                .tabItem { Label("Настройки", systemImage: "gearshape") }
+                .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }
                 .tag(3)
         }
         .safeAreaInset(edge: .bottom) {
