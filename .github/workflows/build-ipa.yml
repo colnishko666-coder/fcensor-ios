@@ -7,6 +7,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   ipa:
     name: Build unsigned .ipa
