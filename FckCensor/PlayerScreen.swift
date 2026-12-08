@@ -15,8 +15,7 @@ struct MiniPlayerBar: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(height: visible ? 58 : 0)
-        .clipped()
+        .frame(height: visible ? 66 : 0)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: visible)
     }
 
@@ -112,17 +111,21 @@ struct PlayerScreen: View {
 
                 VStack(spacing: 0) {
                     header(song)
-                    Spacer(minLength: 6)
-                    artwork(song)
-                    Spacer(minLength: 12)
-                    titles(song)
-                    scrubber
-                    controls
-                    Spacer(minLength: 6)
-                    if !player.upNext.isEmpty { upNextBlock }
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            artwork(song)
+                                .padding(.top, 10)
+                            titles(song)
+                                .padding(.top, 14)
+                            scrubber
+                            controls
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 24)
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 14)
             }
         }
         .sheet(isPresented: $showQueue) {
@@ -359,39 +362,6 @@ struct PlayerScreen: View {
         .padding(.top, 14)
     }
 
-    private var upNextBlock: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("Далее")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Button("Вся очередь") { showQueue = true }
-                    .font(.caption)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-            }
-            ForEach(player.upNext.prefix(2)) { song in
-                Button {
-                    player.jump(to: song)
-                } label: {
-                    HStack(spacing: 10) {
-                        CoverView(url: coverLink(song.cover, size: 200), size: 32, corner: 8)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(song.displayTitle).font(.caption).lineLimit(1)
-                            Text(song.artistLine).font(.caption2)
-                                .foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(12)
-        .glassCard(corner: 16)
-        .padding(.top, 12)
-    }
 }
 
 /// Очередь воспроизведения.
