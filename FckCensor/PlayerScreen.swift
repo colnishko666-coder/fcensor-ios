@@ -1,84 +1,97 @@
 import SwiftUI
 
-/// Мини-плеер над таб-баром.
+/// Мини-плеер над таб-баром. Высота фиксирована, чтобы при старте трека
+/// он не раздувался на весь экран, а плавно выезжал снизу.
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: PlayerService
     @State private var expanded = false
 
+    private var visible: Bool { player.current != nil }
+
     var body: some View {
-        if let song = player.current {
-            Button {
-                expanded = true
-            } label: {
-                HStack(spacing: 11) {
-                    ZStack {
-                        CoverView(url: coverLink(song.cover, size: 200), size: 42, corner: 10)
-                        if player.isLoading {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(.black.opacity(0.45))
-                            ProgressView().tint(.white).controlSize(.small)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(song.displayTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text(song.artistLine)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if player.isPlaying {
-                        EqualizerBars(active: true)
-                    }
-
-                    Button {
-                        player.toggle()
-                    } label: {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 19, weight: .semibold))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        player.playNext()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 34, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .glassCard(corner: 16)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 4)
-                .overlay(alignment: .bottom) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.10))
-                            Capsule()
-                                .fill(Theme.brand)
-                                .frame(width: max(0, geo.size.width * player.progress))
-                        }
-                    }
-                    .frame(height: 2.5)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 3)
-                }
+        VStack(spacing: 0) {
+            if let song = player.current {
+                bar(song)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .buttonStyle(.plain)
-            .sheet(isPresented: $expanded) {
-                PlayerScreen()
+        }
+        .frame(height: visible ? 58 : 0)
+        .clipped()
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: visible)
+    }
+
+    private func bar(_ song: Song) -> some View {
+        Button {
+            expanded = true
+        } label: {
+            HStack(spacing: 11) {
+                ZStack {
+                    CoverView(url: coverLink(song.cover, size: 200), size: 42, corner: 10)
+                    if player.isLoading {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(.black.opacity(0.45))
+                        ProgressView().tint(.white).controlSize(.small)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(song.artistLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if player.isPlaying {
+                    EqualizerBars(active: true)
+                }
+
+                Button {
+                    player.toggle()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.playNext()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .glassCard(corner: 16)
+            .overlay(alignment: .bottom) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule()
+                            .fill(Theme.brand)
+                            .frame(width: max(0, geo.size.width * player.progress))
+                    }
+                }
+                .frame(height: 2.5)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 3)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $expanded) {
+            PlayerScreen()
         }
     }
 }

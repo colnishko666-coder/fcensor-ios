@@ -40,15 +40,21 @@ struct RootView: View {
                 .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }
                 .tag(3)
         }
-        .safeAreaInset(edge: .bottom) {
-            MiniPlayerBar()
-        }
         .task(id: "boot") {
             await database.load()
             account.attach(database: database)
             if account.isLoggedIn, account.profile == nil {
                 await account.refreshAll()
             }
+        }
+    }
+}
+
+extension View {
+    /// Мини-плеер внутри экрана: sits above the tab bar, never over it.
+    func miniPlayer() -> some View {
+        self.safeAreaInset(edge: .bottom, spacing: 0) {
+            MiniPlayerBar()
         }
     }
 }

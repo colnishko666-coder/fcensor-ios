@@ -132,6 +132,7 @@ struct SettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .task { cacheSize = CacheCleaner.sizeText() }
         }
+        .miniPlayer()
     }
 
     // MARK: - Части

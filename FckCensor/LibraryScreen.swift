@@ -61,6 +61,7 @@ struct LibraryScreen: View {
             }
             .refreshable { await account.refreshAll() }
         }
+        .miniPlayer()
         .task {
             if !attached {
                 attached = true

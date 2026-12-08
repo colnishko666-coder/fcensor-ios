@@ -56,6 +56,7 @@ struct SearchScreen: View {
             .navigationTitle("Поиск")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .miniPlayer()
         .task {
             if !attached {
                 attached = true

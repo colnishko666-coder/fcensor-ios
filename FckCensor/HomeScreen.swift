@@ -50,6 +50,7 @@ struct HomeScreen: View {
                 }
             }
         }
+        .miniPlayer()
         .task(id: database.replacedCount) {
             if !attached {
                 attached = true
