@@ -72,11 +72,11 @@ struct DatabaseScreen: View {
             .searchable(text: $query, prompt: "Поиск по базе")
             .overlay {
                 if query.isEmpty {
-                    ContentUnavailableView {
-                        Label("Найди по базе", systemImage: "externaldrive")
-                    } description: {
-                        Text("Ищи по названию или исполнителю.")
-                    }
+                    PlaceholderView(
+                        icon: "externaldrive",
+                        title: "Найди по базе",
+                        subtitle: "Ищи по названию или исполнителю."
+                    )
                     .offset(y: 120)
                 }
             }
@@ -115,7 +115,7 @@ struct RestoredAlbumsScreen: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(album.title).lineLimit(1)
                         Text(album.artistLine).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                        Text("\(album.trackCount) треков").font(.caption).foregroundStyle(.tertiary)
+                        Text("\(album.trackCount) треков").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -149,7 +149,7 @@ struct AlbumScreen: View {
                         Text(album.title).font(.headline)
                         Text(album.artistLine).font(.subheadline).foregroundStyle(.secondary)
                         Text("\(album.year.map(String.init) ?? "—") · \(tracks.count) треков")
-                            .font(.caption).foregroundStyle(.tertiary)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 6)

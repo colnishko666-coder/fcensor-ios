@@ -18,6 +18,11 @@ final class CatalogService: ObservableObject {
         self.database = database
     }
 
+    func clear() {
+        songs = []
+        errorText = nil
+    }
+
     // MARK: - Поиск
 
     /// Ищет и в каталоге, и в базе замен, объединяя результаты по id трека.

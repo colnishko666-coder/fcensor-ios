@@ -17,11 +17,11 @@ struct SearchScreen: View {
                     ProgressView("Ищу…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if catalog.songs.isEmpty {
-                    ContentUnavailableView {
-                        Label("Найди трек", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("Поиск идёт по каталогу Яндекс Музыки и по базе версий без цензуры.")
-                    }
+                    PlaceholderView(
+                        icon: "magnifyingglass",
+                        title: "Найди трек",
+                        subtitle: "Поиск идёт по каталогу Яндекс Музыки и по базе версий без цензуры."
+                    )
                 } else {
                     List(catalog.songs) { song in
                         SongRow(song: song) {
@@ -35,7 +35,7 @@ struct SearchScreen: View {
             .searchable(text: $query, prompt: "Трек, исполнитель, альбом")
             .onSubmit(of: .search) { run() }
             .onChange(of: query) { _, value in
-                if value.isEmpty { catalog.songs = [] }
+                if value.isEmpty { catalog.clear() }
             }
             .overlay(alignment: .bottom) {
                 if let error = catalog.errorText, !catalog.songs.isEmpty {
@@ -91,7 +91,7 @@ struct SongRow: View {
                     if let album = song.albumTitle, !album.isEmpty {
                         Text(album)
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }

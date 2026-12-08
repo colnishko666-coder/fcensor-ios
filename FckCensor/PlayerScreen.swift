@@ -65,7 +65,7 @@ struct PlayerScreen: View {
                         Text(song.displayTitle).font(.title2.bold()).multilineTextAlignment(.center)
                         Text(song.artistLine).font(.subheadline).foregroundStyle(.secondary)
                         if let album = song.albumTitle {
-                            Text(album).font(.caption).foregroundStyle(.tertiary)
+                            Text(album).font(.caption).foregroundStyle(.secondary)
                         }
                         if song.isRestored {
                             Label("Версия без цензуры", systemImage: "checkmark.seal.fill")
