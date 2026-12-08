@@ -1,13 +1,14 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Вход в Яндекс по device-коду.
 ///
 /// Почему так: у OAuth-клиента Яндекс Музыки зарегистрирован свой Callback URL,
-/// и любой другой `redirect_uri` Яндекс отклоняет («redirect_uri не совпадает с
-/// Callback URL, указанным при регистрации приложения»). Device-код редирект не
-/// использует вовсе: приложение получает короткий код, открывает страницу
-/// Яндекса с уже подставленным кодом, а токен забирает опросом сервера.
+/// и любой другой `redirect_uri` Яндекс отклоняет — «redirect_uri не совпадает с
+/// Callback URL, указанным при регистрации приложения». Device-код редирект не
+/// использует вовсе: приложение получает короткий код, пользователь вводит его
+/// на странице Яндекса, а приложение забирает токен опросом сервера.
 struct LoginView: View {
     var onToken: (String) -> Void
     var onCancel: () -> Void
@@ -31,17 +32,17 @@ struct LoginView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                         Button("Попробовать снова") {
-                            Task { await auth.start() }
+                            Task { await auth.start(force: true) }
                         }
                         .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                case .waiting(let code, let url):
-                    VStack(spacing: 0) {
+                case .waiting(let code):
+                    VStack(spacing: 6) {
                         HStack(spacing: 8) {
                             Text(code)
-                                .font(.system(size: 26, weight: .bold, design: .monospaced))
+                                .font(.system(size: 28, weight: .bold, design: .monospaced))
                                 .textSelection(.enabled)
                             Button {
                                 UIPasteboard.general.string = code
@@ -54,14 +55,15 @@ struct LoginView: View {
                                 ProgressView().controlSize(.small)
                             }
                         }
-                        .padding(.vertical, 8)
+                        .padding(.top, 8)
 
-                        Text("Войди в Яндексе и подтверди вход — код уже подставлен.")
+                        Text("Скопируй код, войди в Яндексе ниже и вставь его на странице подтверждения.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                            .padding(.bottom, 8)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
 
-                        DeviceWebView(url: url)
+                        DeviceWebView(url: DeviceAuth.verificationURL)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .padding(.horizontal, 10)
                             .padding(.bottom, 8)
@@ -104,9 +106,11 @@ struct DeviceWebView: UIViewRepresentable {
 final class DeviceAuth: ObservableObject {
     enum State {
         case starting
-        case waiting(code: String, url: URL)
+        case waiting(code: String)
         case failed(String)
     }
+
+    static let verificationURL = URL(string: "https://ya.ru/device")!
 
     @Published private(set) var state: State = .starting
     @Published private(set) var token: String?
@@ -115,20 +119,23 @@ final class DeviceAuth: ObservableObject {
     private let clientID = "23cabbbdc6cd418abb4b39c32c41195d"
     private let clientSecret = "53bc75238f0c4d08a118e51fe9203300"
     private var polling: Task<Void, Never>?
+    private var running = false
 
-    func start() async {
+    func start(force: Bool = false) async {
+        if running && !force { return }
+        running = true
         polling?.cancel()
         state = .starting
         token = nil
 
         do {
             let device = try await requestCode()
-            let url = URL(string: "https://ya.ru/device?user_code=\(device.userCode)")!
-            state = .waiting(code: device.userCode, url: url)
+            state = .waiting(code: device.userCode)
             polling = Task { [weak self] in
                 await self?.poll(deviceCode: device.deviceCode, interval: device.interval)
             }
         } catch {
+            running = false
             state = .failed("Не удалось получить код. Проверь интернет и попробуй снова.")
         }
     }
@@ -178,19 +185,23 @@ final class DeviceAuth: ObservableObject {
             switch result {
             case .success(let value):
                 token = value
+                running = false
                 return
             case .pending:
                 continue
             case .expired:
+                running = false
                 state = .failed("Код устарел. Нажми «Попробовать снова».")
                 return
             case .denied:
+                running = false
                 state = .failed("Вход отменён на странице Яндекса.")
                 return
             case .failure:
                 continue
             }
         }
+        running = false
         state = .failed("Время ожидания истекло. Нажми «Попробовать снова».")
     }
 
