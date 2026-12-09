@@ -15,6 +15,9 @@ final class PlayerService: NSObject, ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published var isShuffled = false
     @Published var repeatMode: RepeatMode = .off
+    /// Огибающая громкости текущего трека — по ней пульсирует обложка.
+    @Published private(set) var envelope: [Float] = []
+    private(set) var pulseAnchor = Date()
 
     enum RepeatMode: Int {
         case off = 0
@@ -56,6 +59,7 @@ final class PlayerService: NSObject, ObservableObject {
             guard let self, let item = self.player.currentItem else { return }
             let total = item.duration.seconds
             self.elapsed = time.seconds
+            self.pulseAnchor = Date()
             if total.isFinite, total > 0 {
                 self.duration = total
                 self.progress = min(1, time.seconds / total)
@@ -132,32 +136,44 @@ final class PlayerService: NSObject, ObservableObject {
         elapsed = 0
         duration = song.duration
 
+        // Мгновенный путь: файл уже в кэше — играем сразу, без ожидания.
+        if let ready = AudioCache.cachedFile(for: url) {
+            start(file: ready, song: song)
+            prefetchAround()
+            return
+        }
+
         loadTask = Task { [weak self] in
-            do {
-                // Скачиваем файл, чтобы играть без буферизации и с перемоткой.
-                let (tempURL, response) = try await URLSession.shared.download(from: url)
-                guard !Task.isCancelled else { return }
-
-                let size = (response as? HTTPURLResponse)?.expectedContentLength ?? 0
-                let target = Self.stagingURL(Self.extensionFor(file: tempURL))
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(at: tempURL, to: target)
-
-                let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
-                let bytes = (attributes?[.size] as? Int) ?? Int(size)
-                guard bytes > 1024 else {
-                    self?.isLoading = false
-                    self?.errorText = "Файл не скачался (пустой ответ)"
-                    return
-                }
-
-                self?.start(file: target, song: song)
-            } catch {
+            guard let file = await AudioCache.shared.fetch(url) else {
                 guard !Task.isCancelled else { return }
                 self?.isLoading = false
-                self?.errorText = "Не удалось скачать звук: \(error.localizedDescription)"
+                self?.errorText = "Не удалось скачать звук"
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.start(file: file, song: song)
+            self?.prefetchAround()
+        }
+    }
+
+    /// Качает следующие треки заранее: переключение становится мгновенным.
+    private func prefetchAround() {
+        var urls: [URL] = []
+        if !queue.isEmpty {
+            let from = min(queueIndex + 1, queue.count)
+            if from < queue.count {
+                for song in queue[from...].prefix(3) {
+                    if let url = song.replacementURL { urls.append(url) }
+                }
             }
         }
+        if isShuffled {
+            for song in queue.shuffled().prefix(3) {
+                if let url = song.replacementURL, !urls.contains(url) { urls.append(url) }
+            }
+        }
+        guard !urls.isEmpty else { return }
+        Task { await AudioCache.shared.prefetch(urls) }
     }
 
     private func start(file: URL, song: Song) {
@@ -170,6 +186,42 @@ final class PlayerService: NSObject, ObservableObject {
         player.play()
         isPlaying = true
         updateNowPlaying(song)
+        loadEnvelope(for: file)
+    }
+
+    /// Разбирает громкость трека в фоне, чтобы обложка пульсировала в такт.
+    private func loadEnvelope(for file: URL) {
+        envelope = []
+        Task { [weak self] in
+            let values = await Task.detached(priority: .utility) {
+                AudioEnvelope.build(for: file)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.envelope = values
+        }
+    }
+
+    /// Уровень громкости в момент `date` — для плавной пульсации обложки.
+    func level(at date: Date) -> Double {
+        guard isPlaying else { return 0 }
+        let seconds = elapsed + max(0, date.timeIntervalSince(pulseAnchor))
+        return level(atSeconds: seconds)
+    }
+
+    /// Уровень по позиции в треке, с интерполяцией между окнами.
+    func level(atSeconds seconds: Double) -> Double {
+        guard !envelope.isEmpty, AudioEnvelope.step > 0 else { return 0 }
+        let position = seconds / AudioEnvelope.step
+        let index = Int(position)
+        guard index >= 0, index < envelope.count else { return 0 }
+
+        let current = Double(envelope[index])
+        if index + 1 < envelope.count {
+            let fraction = position - Double(index)
+            let next = Double(envelope[index + 1])
+            return current + (next - current) * fraction
+        }
+        return current
     }
 
     /// Перемешивание: очередь перемешивается, текущий трек остаётся первым.
@@ -303,6 +355,23 @@ final class PlayerService: NSObject, ObservableObject {
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        // Обложка для экрана блокировки и системного плеера.
+        loadArtwork(for: song)
+    }
+
+    private func loadArtwork(for song: Song) {
+        guard let url = coverLink(song.cover, size: 600) else { return }
+        let songID = song.id
+
+        Task { [weak self] in
+            let image = await ImageCache.shared.image(for: url)
+            guard let self, let image, self.current?.id == songID else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            info[MPMediaItemPropertyArtwork] = artwork
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
     }
 
     private func updatePlaybackState() {
@@ -311,26 +380,5 @@ final class PlayerService: NSObject, ObservableObject {
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-    }
-
-    // MARK: - Файл
-
-    /// Расширение по сигнатуре: AVPlayer определяет формат по нему.
-    static func extensionFor(file: URL) -> String {
-        guard let handle = try? FileHandle(forReadingFrom: file),
-              let head = try? handle.read(upToCount: 12), head.count >= 4 else { return "mp3" }
-        try? handle.close()
-        let b = [UInt8](head)
-        if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return "mp3" }          // ID3
-        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 { return "mp3" }                // MPEG
-        if b[0] == 0x66, b[1] == 0x4C, b[2] == 0x61, b[3] == 0x43 { return "flac" }
-        if b[0] == 0x4F, b[1] == 0x67, b[2] == 0x67, b[3] == 0x53 { return "ogg" }
-        if b.count >= 8, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return "m4a" }
-        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return "wav" }
-        return "mp3"
-    }
-
-    static func stagingURL(_ ext: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("fck-audio.\(ext)")
     }
 }

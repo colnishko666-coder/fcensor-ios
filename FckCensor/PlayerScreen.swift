@@ -101,6 +101,7 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var dragValue: Double?
     @State private var showQueue = false
+    @State private var dragDown: CGFloat = 0
 
     var body: some View {
         ZStack {
@@ -110,6 +111,7 @@ struct PlayerScreen: View {
                 backdrop(song)
 
                 VStack(spacing: 0) {
+                    grabber
                     header(song)
                     ScrollView {
                         VStack(spacing: 0) {
@@ -126,11 +128,42 @@ struct PlayerScreen: View {
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
                 }
+                .offset(y: dragDown)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in
+                            // Тянем вниз и заметно больше, чем вбок — закрываем.
+                            if value.translation.height > 0,
+                               abs(value.translation.height) > abs(value.translation.width) {
+                                dragDown = value.translation.height
+                            }
+                        }
+                        .onEnded { value in
+                            let shouldClose = value.translation.height > 120
+                                && abs(value.translation.height) > abs(value.translation.width)
+                            if shouldClose {
+                                dismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                    dragDown = 0
+                                }
+                            }
+                        }
+                )
             }
         }
         .sheet(isPresented: $showQueue) {
             QueueScreen()
         }
+    }
+
+    /// Полоска-захват: подсказывает, что плеер можно смахнуть вниз.
+    private var grabber: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.28))
+            .frame(width: 42, height: 5)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
     }
 
     // MARK: - Фон из обложки
@@ -192,31 +225,45 @@ struct PlayerScreen: View {
     }
 
     private func artwork(_ song: Song) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(Theme.brandSoft)
-                .frame(width: 290, height: 290)
-                .blur(radius: 40)
-                .scaleEffect(player.isPlaying ? 1.05 : 0.94)
-                .animation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true),
-                           value: player.isPlaying)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying)) { context in
+            let level = player.isPlaying ? player.level(at: context.date) : 0
+            let bump = CGFloat(level)
 
-            CoverView(url: coverLink(song.cover, size: 800), size: 278, corner: 26)
-                .shadow(color: .black.opacity(0.5), radius: 28, y: 18)
-                .scaleEffect(player.isPlaying ? 1 : 0.93)
-                .animation(.spring(response: 0.55, dampingFraction: 0.75), value: player.isPlaying)
-                .overlay(alignment: .bottomTrailing) {
-                    if song.isRestored {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 26))
-                            .foregroundStyle(Theme.mint)
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .offset(x: 6, y: 6)
-                    }
+            ZStack {
+                // Мягкое свечение, дышит вместе с музыкой.
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .fill(Theme.brandSoft)
+                    .frame(width: 290, height: 290)
+                    .blur(radius: 40)
+                    .scaleEffect(1 + bump * 0.16)
+                    .opacity(0.55 + bump * 0.45)
+
+                // Кольца, расходящиеся в такт.
+                ForEach(0..<3, id: \.self) { ring in
+                    let phase = (Double(ring) / 3.0 + level * 0.55).truncatingRemainder(dividingBy: 1)
+                    Circle()
+                        .stroke(Theme.violet.opacity((1 - phase) * 0.35), lineWidth: 1.5)
+                        .frame(width: 278 + phase * 120, height: 278 + phase * 120)
+                        .scaleEffect(1 + bump * 0.04)
                 }
+
+                CoverView(url: coverLink(song.cover, size: 800), size: 278, corner: 26)
+                    .shadow(color: .black.opacity(0.5), radius: 28, y: 18)
+                    .scaleEffect(player.isPlaying ? 1 + bump * 0.045 : 0.94)
+                    .overlay(alignment: .bottomTrailing) {
+                        if song.isRestored {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 26))
+                                .foregroundStyle(Theme.mint)
+                                .padding(10)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .offset(x: 6, y: 6)
+                        }
+                    }
+            }
+            .frame(height: 296)
+            .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
         }
-        .frame(height: 296)
     }
 
     private func titles(_ song: Song) -> some View {
